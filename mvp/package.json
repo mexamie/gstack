@@ -1,0 +1,11 @@
+{
+  "name": "sentinel-mvp",
+  "version": "0.1.0",
+  "description": "Sentinel scam-call interceptor — runnable MVP (call screening, scam detection, fail-safe routing)",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "demo": "bun run src/demo.ts",
+    "test": "bun test"
+  }
+}
