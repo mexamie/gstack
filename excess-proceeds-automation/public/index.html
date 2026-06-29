@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Excess Proceeds — Pipeline</title>
+    <style>
+      :root { --bg:#0f172a; --card:#1e293b; --ink:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --good:#34d399; --warn:#fbbf24; --bad:#f87171; }
+      * { box-sizing: border-box; }
+      body { margin:0; font:14px/1.5 system-ui,sans-serif; background:var(--bg); color:var(--ink); }
+      header { padding:16px 24px; border-bottom:1px solid #334155; display:flex; gap:24px; align-items:baseline; flex-wrap:wrap; }
+      h1 { font-size:18px; margin:0; }
+      .stats { display:flex; gap:20px; color:var(--muted); flex-wrap:wrap; }
+      .stats b { color:var(--ink); }
+      main { padding:24px; }
+      .alerts { background:#3f2d12; border:1px solid var(--warn); border-radius:8px; padding:10px 14px; margin-bottom:18px; }
+      .alerts.hidden { display:none; }
+      .board { display:flex; gap:14px; overflow-x:auto; padding-bottom:12px; }
+      .col { background:var(--card); border-radius:10px; min-width:230px; flex:1; padding:10px; }
+      .col h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:4px 6px 10px; display:flex; justify-content:space-between; }
+      .lead { background:#0b1220; border:1px solid #334155; border-radius:8px; padding:10px; margin-bottom:8px; cursor:pointer; }
+      .lead:hover { border-color:var(--accent); }
+      .lead .name { font-weight:600; }
+      .lead .amt { color:var(--good); font-variant-numeric:tabular-nums; }
+      .lead .meta { color:var(--muted); font-size:12px; }
+      .dl-soon { color:var(--warn); }
+      .dl-crit { color:var(--bad); font-weight:600; }
+      .actions { margin-top:8px; display:flex; flex-wrap:wrap; gap:6px; }
+      button { background:#0b1220; color:var(--ink); border:1px solid #475569; border-radius:6px; padding:4px 8px; font-size:12px; cursor:pointer; }
+      button:hover { border-color:var(--accent); }
+      .toolbar { margin-bottom:16px; display:flex; gap:8px; }
+      .toolbar button { padding:6px 12px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>💰 Excess Proceeds Pipeline</h1>
+      <div class="stats" id="stats"></div>
+    </header>
+    <main>
+      <div class="toolbar">
+        <button onclick="runCampaign()">▶ Run due touches</button>
+        <button onclick="load()">⟳ Refresh</button>
+      </div>
+      <div class="alerts hidden" id="alerts"></div>
+      <div class="board" id="board"></div>
+    </main>
+
+    <script>
+      const STAGES = [
+        ["new", "Discovered"],
+        ["traced", "Skip Traced"],
+        ["outreach", "Outreach"],
+        ["engaged", "Engaged"],
+        ["signed", "Signed"],
+        ["filed", "Filed"],
+        ["paid", "Paid"],
+      ];
+      // Next action available from each stage.
+      const NEXT = {
+        new: ["trace", "Skip trace"],
+        traced: ["enroll", "Start drip"],
+        outreach: ["respond", "Mark responded"],
+        engaged: ["sign", "Send + sign docs"],
+        signed: ["file", "File claim"],
+        filed: ["paid", "Mark paid"],
+      };
+      const money = (n) => "$" + Number(n || 0).toLocaleString();
+
+      async function api(path, method = "GET", body) {
+        const r = await fetch(path, {
+          method,
+          headers: body ? { "content-type": "application/json" } : undefined,
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        if (!r.ok) alert((await r.json()).error || "error");
+        return r.json();
+      }
+
+      async function act(id, action) {
+        await api(`/api/leads/${id}/${action}`, "POST", {});
+        load();
+      }
+      async function runCampaign() {
+        const r = await api("/api/campaigns/run", "POST", {});
+        alert(`Sent ${r.sent}, skipped ${r.skipped}, failed ${r.failed}`);
+        load();
+      }
+
+      function deadlineClass(d) {
+        if (d == null) return "";
+        if (d <= 14) return "dl-crit";
+        if (d <= 60) return "dl-soon";
+        return "";
+      }
+
+      async function load() {
+        const [stats, leads, alerts] = await Promise.all([
+          api("/api/stats"),
+          api("/api/leads"),
+          api("/api/alerts/deadlines?within=60"),
+        ]);
+
+        document.getElementById("stats").innerHTML = `
+          <span>Open: <b>${stats.openLeads}</b></span>
+          <span>Surplus in pipeline: <b>${money(stats.totalSurplusInPipeline)}</b></span>
+          <span>Projected fees: <b>${money(stats.projectedFees)}</b></span>
+          <span>Collected: <b>${money(stats.collectedFees)}</b></span>`;
+
+        const alertBox = document.getElementById("alerts");
+        if (alerts.length) {
+          alertBox.classList.remove("hidden");
+          alertBox.innerHTML =
+            "⚠ <b>" + alerts.length + "</b> claim deadline(s) within 60 days: " +
+            alerts
+              .slice(0, 5)
+              .map((a) => `${a.lead.owner_name} (${a.daysLeft}d)`)
+              .join(", ");
+        } else alertBox.classList.add("hidden");
+
+        const byStage = {};
+        for (const [s] of STAGES) byStage[s] = [];
+        const today = new Date().toISOString().slice(0, 10);
+        for (const l of leads) {
+          if (byStage[l.stage]) byStage[l.stage].push(l);
+        }
+
+        document.getElementById("board").innerHTML = STAGES.map(([s, label]) => {
+          const items = byStage[s] || [];
+          return `<div class="col"><h2><span>${label}</span><span>${items.length}</span></h2>${items
+            .map((l) => {
+              const d = l.claim_deadline
+                ? Math.round((new Date(l.claim_deadline) - new Date(today)) / 86400000)
+                : null;
+              const next = NEXT[l.stage];
+              return `<div class="lead">
+                <div class="name">${l.owner_name}</div>
+                <div class="amt">${money(l.surplus_amount)}</div>
+                <div class="meta">${l.property_address}</div>
+                ${l.claim_deadline ? `<div class="meta ${deadlineClass(d)}">deadline ${l.claim_deadline} (${d}d)</div>` : ""}
+                <div class="actions">
+                  ${next ? `<button onclick="act(${l.id},'${next[0]}')">${next[1]}</button>` : ""}
+                  <button onclick="act(${l.id},'optout')">Opt out</button>
+                </div>
+              </div>`;
+            })
+            .join("")}</div>`;
+        }).join("");
+      }
+
+      load();
+    </script>
+  </body>
+</html>
